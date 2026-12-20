@@ -345,26 +345,36 @@ def draw_train_panel(img, data, labels):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, COLOR_ERR, 2)
         return
 
-    unique = set(labels)
+    unique = sorted(set(labels))
     cv2.putText(img, f"Всего примеров: {len(data)}", (x, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, COLOR_TEXT, 2)
     y += 30
     cv2.putText(img, f"Уникальных букв: {len(unique)}", (x, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, COLOR_TEXT, 2)
-    y += 40
+    y += 35
 
-    for l in sorted(unique):
+    # Сетка в 3 колонки — все буквы помещаются
+    cols = 3
+    cell_w = (PANEL_W - 40) // cols
+    cell_h = 26
+
+    for i, l in enumerate(unique):
+        col = i % cols
+        row = i // cols
+        cx = x + col * cell_w
+        cy = y + row * cell_h
+
         count = labels.count(l)
         color = COLOR_OK if count >= 5 else COLOR_ERR
-        cv2.putText(img, f"{l}: {count}", (x, y),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
-        y += 20
-        if y > PANEL_Y + PANEL_H - 150:
-            break
+        cv2.putText(img, f"{l}: {count}", (cx, cy + 18),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
 
-    y += 20
-    cv2.putText(img, "ENTER — обучить", (x, y),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, COLOR_ACCENT, 2)
+    rows_used = (len(unique) + cols - 1) // cols
+    y += rows_used * cell_h + 25
+
+    if y < PANEL_Y + PANEL_H - 120:
+        cv2.putText(img, "ENTER — обучить", (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, COLOR_ACCENT, 2)
 
 
 def draw_recognize_panel(img, model, current_text, predicted, confidence,
@@ -529,7 +539,7 @@ def main():
     print("  СУРДОПЕРЕВОДЧИК — ГОЛОСОВАНИЕ ПО РУКЕ")
     print("=" * 60)
     print(f"Окно {VOTE_WINDOW} сек запускается ТОЛЬКО когда рука в кадре")
-    print("Убрал руку — окно замерло. Показал — продолжает.")
+    print("Убрал руку — окно и накопление сбрасываются.")
     print("Режимы: 1 = сбор, 2 = обучение, 3 = распознавание")
     print("ESC — выход\n")
 
@@ -600,12 +610,16 @@ def main():
                     pass
 
         # ===== ЛОГИКА ОКНА ГОЛОСОВАНИЯ =====
+        # ВАЖНО: голосование идёт ТОЛЬКО пока рука в кадре.
+        # Если рука пропала — сбрасываем всё, чтобы не тянуть прошлый знак.
         vote_elapsed = 0.0
 
         if mode == "recognize":
             if hand_found:
                 if vote_start_time is None:
                     vote_start_time = now
+                    vote_scores = defaultdict(float)
+                    frame_buffer.clear()
                     print("▶ Окно голосования запущено (рука в кадре)")
 
                 vote_elapsed = now - vote_start_time
@@ -619,11 +633,17 @@ def main():
                               f"(сумма: {best_letter[1]:.2f}) → {current_text}")
                         last_write_time = now
 
+                    # сбрасываем окно для следующего знака
                     vote_scores = defaultdict(float)
                     vote_start_time = now
             else:
-                if vote_start_time is not None:
-                    vote_elapsed = now - vote_start_time
+                # рука пропала — полностью сбрасываем голосование и буфер
+                if vote_start_time is not None or vote_scores:
+                    print("⏹ Рука пропала — голосование и буфер сброшены")
+                vote_start_time = None
+                vote_scores = defaultdict(float)
+                frame_buffer.clear()
+                vote_elapsed = 0.0
 
         # ===== ОТРИСОВКА =====
         canvas = np.zeros((WINDOW_H, WINDOW_W, 3), dtype=np.uint8)
@@ -673,14 +693,14 @@ def main():
             cv2.rectangle(canvas, (bar_x, bar_y),
                           (bar_x + bar_w, bar_y + bar_h), (60, 60, 75), -1)
 
-            if vote_start_time is not None:
+            if vote_start_time is not None and hand_found:
                 progress = min(vote_elapsed / VOTE_WINDOW, 1.0)
                 color = COLOR_ACCENT if hand_found else COLOR_DIM
                 cv2.rectangle(canvas, (bar_x, bar_y),
                               (bar_x + int(bar_w * progress), bar_y + bar_h),
                               color, -1)
 
-            label = "окно голосования" if hand_found else "окно голосования (замер)"
+            label = "окно голосования" if hand_found else "покажи руку"
             cv2.putText(canvas, label,
                         (bar_x, bar_y - 6),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5,
@@ -701,14 +721,17 @@ def main():
             mode = "collect"
             vote_scores = defaultdict(float)
             vote_start_time = None
+            frame_buffer.clear()
             print("Режим: СБОР")
         elif key == ord('2'):
             mode = "train"
+            frame_buffer.clear()
             print("Режим: ОБУЧЕНИЕ")
         elif key == ord('3'):
             mode = "recognize"
             vote_scores = defaultdict(float)
             vote_start_time = None
+            frame_buffer.clear()
             print("Режим: РАСПОЗНАВАНИЕ")
 
         elif mode == "collect":
@@ -778,6 +801,9 @@ def main():
                     print(f"Удалено → {current_text}")
             elif key in (ord('c'), ord('C'), ord('с'), ord('С')):
                 current_text = ""
+                vote_scores = defaultdict(float)
+                vote_start_time = None
+                frame_buffer.clear()
                 print("Текст очищен")
 
     cap.release()
